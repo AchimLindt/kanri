@@ -12,7 +12,7 @@ Zweck: schnelle Orientierung für Änderungen im privaten Fork. Bei Abweichungen
 ## 1. Was Kanri ist
 
 Offline-Kanban-Desktop-App: **Tauri 2** (Rust-Shell, `src-tauri/`) + **Nuxt 4 / Vue 3** SPA (`ssr: false`).
-Die gesamte Fachlogik liegt im Frontend; Rust ist nur die Hülle (Fenster, Tray-Icon, Plugins: store, fs, dialog, log, opener, autostart, os, notification, global-shortcut).
+Die gesamte Fachlogik liegt im Frontend; Rust ist nur die Hülle (Fenster, Tray-Icon, lokaler HTTP-Server als Brücke für die API, Plugins: store, fs, dialog, log, opener, autostart, os, notification, global-shortcut).
 Persistenz: eine JSON-Datei `.kanri.dat` im App-Data-Verzeichnis über `@tauri-apps/plugin-store` (`LazyStore`).
 
 ```
@@ -25,11 +25,12 @@ pages/                index (Board-Übersicht), kanban/[id] (Board-Ansicht), kan
                       settings, import, licenses/*
 components/           kanban/*, modal/*, document/*, icon/*, generische (Dropdown, Modal, Tooltip, HexColorInput, ...)
 composables/          useBoard (Board-Fassade), useBackgroundImage, useContextMenuClasses, useDocumentHistory, useSearch,
-                      useCardArchive, useReminders, useWindowLifecycle, useQuickCapture
+                      useCardArchive, useReminders, useWindowLifecycle, useQuickCapture, useLocalApi
 stores/               Pinia: boards, settings, theme, layout, tauriStore
 types/                kanban-types.d.ts (Domänentypen), json-schemas.ts (zod, für Import)
 utils/                colorUtils, drag-n-drop, emitter (mitt), exampleData, idGenerator, sorting, themes, iconManager,
-                      documentPaths, markdownLint, cardLinks, search, cardArchive, reminders, quickCapture, themeCssVars
+                      documentPaths, markdownLint, cardLinks, search, cardArchive, reminders, quickCapture, themeCssVars,
+                      localApi
 i18n/locales/*.json   11 Sprachen, Fallback en
 assets/css/           global.css, scrollbars.css (Theme-Klassen liegen in layouts/default.vue <style>)
 ```
@@ -59,7 +60,7 @@ CardSource { path, row }                     (Herkunft: Markdown-Datei und Zeile
 - **`Card.links`**: Web-Links, die per `openUrl` im Standardbrowser geöffnet werden. Die URL wird vor dem Speichern mit `normalizeLinkUrl` (`utils/cardLinks.ts`) normalisiert: ohne Schema `https://` davor, nur `http`, `https`, `mailto`; beim Öffnen wird das Schema erneut geprüft. Doppelte URLs sind erlaubt. Anzeigename über `linkDisplayName` (Titel, sonst Host + Pfad). Duplizieren kopiert die Links (Spec: `docs/specs/card-links.md`).
 - **Erledigt-Spalte und Archiv** (Spec: `docs/specs/card-archive.md`): `Column.isDoneColumn` markiert höchstens eine Spalte je Board (`setDoneColumn`). `Card.completedAt` ist genau dann gesetzt, wenn die Karte in der Erledigt-Spalte liegt (gesetzt beim Eintritt zusammen mit `isDueDateCompleted = true`, gelöscht beim Eintritt in eine andere Spalte); künftige Features (Reminder) nutzen das als „erledigt"-Signal. `Board.archivedCards` hält archivierte Karten unverändert samt Herkunftsspalte (ID und Titel zum Archivierungszeitpunkt); sie liegen außerhalb von `columns`, Code, der „alle Karten eines Boards" braucht (Suche, Dokument-Historie, künftige Auswertungen), muss das Archiv separat einbeziehen. Archivierte Karten werden nie automatisch gelöscht.
 - **Reminder** (Spec: `docs/specs/reminders.md`): `Card.reminderLeadTime` (`"none" | "1d" | "3d" | "7d"`) überschreibt die globale Einstellung, fehlt = global. `Card.remindersSent` vermerkt je Stufe (`lead`, `due`, `overdue`), wann benachrichtigt wurde; jede Änderung des Fälligkeitsdatums über `setCardDueDate` löscht es. Fälligkeit gilt tagesgenau in lokaler Zeit; „erledigt" ist `isDueDateCompleted` oder `completedAt`.
-- **`Card.source`**: Herkunft einer Karte (`{ path, row }`), gesetzt vom Summarize-Meeting-Skill des Nutzers außerhalb der App (schreibt bei geschlossenem Kanri direkt in `.kanri.dat`); Kanri zeigt es nicht an, erhält es bei Export/Import und kopiert es beim Duplizieren nicht mit (eine Herkunft je Karte).
+- **`Card.source`**: Herkunft einer Karte (`{ path, row }`), gesetzt vom Summarize-Meeting-Skill des Nutzers außerhalb der App (über die lokale API, §6f, bei geschlossenem Kanri direkt in `.kanri.dat`); Kanri zeigt es nicht an, erhält es bei Export/Import und kopiert es beim Duplizieren nicht mit (eine Herkunft je Karte).
 - **zod-Schemas** (`types/json-schemas.ts`) spiegeln die Typen und werden nur beim **Import** (`pages/import.vue`) angewendet. zod strippt unbekannte Keys → neue Felder müssen dort ergänzt werden, sonst gehen sie beim Re-Import verloren. `kanriJsonSchema` = komplettes `.kanri.dat`.
 - Der Tauri-Store speichert die Objekte wie sie sind; neue optionale Felder sind damit automatisch rückwärtskompatibel (alte Daten haben `undefined`).
 
@@ -83,7 +84,7 @@ CardSource { path, row }                     (Herkunft: Markdown-Datei und Zeile
 Bindet `boardId` (Ref) und reicht an den Store durch: `board` (computed), `isPinned`, `init()`, alle Column-/Card-Actions ohne `boardId`-Parameter, plus `setCardName/Description/Color/Tasks/Tags` (via `mutateCard`), `setCardDueDate` (delegiert an die gleichnamige Store-Action) und `setCardReminderLeadTime`. Neue Store-Actions hier spiegeln.
 
 ### Weitere Stores
-- `settings`: Locale, Animationen, Zoom (`columnZoomLevel` -1..2), Add-to-top-Button, Kartenzähler, Sortierung, `markdownDocumentsFolder` (Startordner der Dokument-Dialoge, `""` = System-Default), `markdownPreviewEnabled` (Vorschau im Editor), `searchDocumentContentsEnabled` (Volltextsuche liest Dokumentinhalte), `archiveAfterDays` (Default 120, `normalizeArchiveAfterDays`), Zeitstempel `documentHistoryLastCleanup` und `cardArchiveLastRun` der täglichen Läufe, `reminderLeadTime` (Default `"1d"`), `startPage` (`"boards" | "today"`), `todaySectionsCollapsed` (Abschnitt → eingeklappt), `minimizeToTray` (Default an), `startMinimized`, `quickCaptureShortcut` (Default `CommandOrControl+Alt+K`, `""` = keins), `quickCaptureBoardId`/`quickCaptureColumnId` (Inbox der Schnellerfassung). Jede Action schreibt direkt in den Tauri-Store (kein Auto-Save). Nicht persistiert: `quickCaptureShortcutError` (Registrierung des Kürzels fehlgeschlagen), `loaded` (true nach `loadSettings`; `boards.initialized` ist kein Ersatz, weil `pages/index.vue` `boards.init()` vor dem Layout aufruft).
+- `settings`: Locale, Animationen, Zoom (`columnZoomLevel` -1..2), Add-to-top-Button, Kartenzähler, Sortierung, `markdownDocumentsFolder` (Startordner der Dokument-Dialoge, `""` = System-Default), `markdownPreviewEnabled` (Vorschau im Editor), `searchDocumentContentsEnabled` (Volltextsuche liest Dokumentinhalte), `archiveAfterDays` (Default 120, `normalizeArchiveAfterDays`), Zeitstempel `documentHistoryLastCleanup` und `cardArchiveLastRun` der täglichen Läufe, `reminderLeadTime` (Default `"1d"`), `startPage` (`"boards" | "today"`), `todaySectionsCollapsed` (Abschnitt → eingeklappt), `minimizeToTray` (Default an), `startMinimized`, `quickCaptureShortcut` (Default `CommandOrControl+Alt+K`, `""` = keins), `quickCaptureBoardId`/`quickCaptureColumnId` (Inbox der Schnellerfassung), `localApiEnabled` (Default an), `localApiPort` (Default 41785), `localApiToken` (beim ersten Laden erzeugt). Jede Action schreibt direkt in den Tauri-Store (kein Auto-Save). Nicht persistiert: `quickCaptureShortcutError` (Registrierung des Kürzels fehlgeschlagen), `localApiStatus` (läuft, URL, Fehler; gesetzt von `useLocalApiHost`), `loaded` (true nach `loadSettings`; `boards.initialized` ist kein Ersatz, weil `pages/index.vue` `boards.init()` vor dem Layout aufruft).
 - `theme`: `activeTheme` (dark/light/catppuccin/custom/auto), `colors: Theme`. `layouts/default.vue` mappt `colors` per `themeCssVars` (`utils/themeCssVars.ts`) auf CSS-Variablen (`--elevation-1`, `--text-dim-1`, …) und definiert dort im `<style>` die Utility-Klassen `bg-elevation-1/2/3`, `bg-elevation-2-hover`, `border-elevation-*`, `text-dim-*`, `bg-accent`, `text-buttons`, `bg-primary-darker`.
 - `layout`: Sidebar-Flags, Changelog-Anzeige. `tauriStore`: hält die `LazyStore`-Instanz.
 - ESLint-Regel `custom/no-store-outside-stores`: `useTauriStore()` nur in `stores/`.
@@ -168,6 +169,13 @@ Für Tailwind-Klassen-Farben (`bg-*-600`) wird pauschal heller Text angenommen (
 - **Schnellerfassung**: zweites WebView-Fenster `capture` (Route `/capture`, `layouts/capture.vue`), zur Laufzeit aus dem Hauptfenster angelegt und danach nur gezeigt/versteckt (`openQuickCapture` in `composables/useQuickCapture.ts`, positioniert auf dem Monitor des Mauszeigers). Es ist eine eigene Nuxt-/Pinia-Instanz und greift nie auf Stores zu: Zielliste, Inbox, Sprache und Theme-Farben bekommt es per Tauri-Event vom Hauptfenster, neue Karten legt das Hauptfenster an (`useQuickCaptureHost` im Layout, `createCard(…, addToTop = true)`). Theme-Klassen aus `layouts/default.vue` gibt es dort nicht; `layouts/capture.vue` definiert die benötigten selbst. Reine Logik (Kürzel-Validierung, Titel/Beschreibung, Inbox, Platzierung) in `utils/quickCapture.ts`.
 - Globales Tastenkürzel (`tauri-plugin-global-shortcut` 2.3.2): registriert im Layout nach `boards.init()`, bei Änderung von `settings.quickCaptureShortcut` neu; Fehlschlag setzt `settings.quickCaptureShortcutError` (Hinweis auf der Settings-Seite).
 
+## 6f. Lokale API (REST + MCP)
+
+- Spec: `docs/specs/local-api.md`. Zweck: externe Werkzeuge (Claude-Skills, Claude Code über MCP) lesen und legen Karten an, während Kanri läuft, statt `.kanri.dat` zu schreiben (das überschriebe der Auto-Save).
+- Rust (`src-tauri/src/local_api.rs`): `tiny_http` auf `127.0.0.1:<port>`, prüft `Host` (DNS-Rebinding), lehnt Anfragen mit `Origin` ab, verlangt `Authorization: Bearer <token>`, Body ≤ 1 MiB. Jede Anfrage geht als Event `local-api:request` (`{id, method, path, query, body}`) an das Hauptfenster; das Frontend antwortet per Command `local_api_respond(id, status, body)`, sonst nach 15 s 503. Commands `local_api_start`/`local_api_stop` (nur Hauptfenster). Solange der Server läuft, liegt `local-api.json` (URL, Port, Token, PID) im App-Datenordner; `exit_app` räumt sie weg.
+- Frontend: `utils/localApi.ts` (rein: Lookups über id/Titel, `summarizeCard`, REST-Routen `/api/v1/...`, MCP-JSON-RPC unter `/mcp` mit `MCP_TOOLS`), `composables/useLocalApi.ts` (`createLocalApiOperations` über Store-Actions, `useLocalApiHost` im Layout nach `boards.init()`, reagiert auf Änderungen an Aktivierung/Port/Token). REST und MCP teilen dieselben Operationen; neue Operation = Eintrag in `OperationName`, Route in `ROUTES`, Tool in `MCP_TOOLS`, Funktion in `createLocalApiOperations`.
+- Settings-Seite: Abschnitt „Lokale API" (Schalter, Status, Port, Token, `claude mcp add`-Befehl).
+
 ## 7. Startseite, Import/Export, Settings
 
 - `pages/index.vue`: optionale Umleitung auf die Tagesansicht beim ersten Besuch (`startPage`), Board-Liste mit `KanbanBoardPreview` (Mini-Rendering der Spalten/Karten inkl. `card.color`), Sortierung (`utils/sorting.ts`), NewBoard-Modal (`utils/exampleData.ts`), Pins.
@@ -178,7 +186,7 @@ Für Tailwind-Klassen-Farben (`bg-*-600`) wird pauschal heller Text angenommen (
 ## 8. Toolchain & Qualitätssicherung
 
 - pnpm via `corepack pnpm …` (pnpm nicht global). `nuxi prepare` erzeugt `.nuxt/` (nötig für ESLint-Config und Typen).
-- `pnpm lint` (eslint + tailwind-Plugin), `pnpm generate` (statischer Build nach `.output/public`, den Tauri bündelt), `pnpm tauri dev` für die Desktop-App (Rust-Toolchain vorhanden).
+- `pnpm lint` (eslint + tailwind-Plugin; **läuft mit `--fix`** und ändert dabei viele fremde Dateien, zum Prüfen `npx eslint <dateien>` verwenden), `pnpm generate` (statischer Build nach `.output/public`, den Tauri bündelt), `pnpm tauri dev` für die Desktop-App (Rust-Toolchain vorhanden).
 - Keine lauffähige Testsuite (vitest fehlt in devDependencies). Manuelles Testen der CRUD-Kernfunktionen ist laut CONTRIBUTING Pflicht.
 - Lizenz-/REUSE-Regeln: siehe `CLAUDE.md`.
 
