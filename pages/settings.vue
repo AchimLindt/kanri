@@ -421,6 +421,121 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>. -->
       </div>
     </section>
 
+    <section id="local-api-settings">
+      <h2 class="mb-2 mt-8 text-2xl font-bold">
+        {{ $t("pages.settings.localApiHeading") }}
+      </h2>
+
+      <div class="flex flex-col gap-4">
+        <div class="flex w-[48rem] flex-row items-start justify-between gap-4">
+          <div>
+            <h3 class="text-lg">
+              {{ $t("pages.settings.localApiEnabledHeading") }}
+            </h3>
+            <span class="text-dim-2">
+              {{ $t("pages.settings.localApiEnabledSubtext") }}
+            </span>
+            <span
+              v-if="globalSettingsStore.localApiStatus.running"
+              class="text-dim-3 mt-1 block"
+            >
+              {{ $t("pages.settings.localApiStatusRunning", { url: globalSettingsStore.localApiStatus.url }) }}
+            </span>
+            <span
+              v-else-if="globalSettingsStore.localApiEnabled && globalSettingsStore.localApiStatus.error"
+              class="mt-1 block text-red-500"
+            >
+              {{ $t("pages.settings.localApiStatusError", { error: globalSettingsStore.localApiStatus.error }) }}
+            </span>
+          </div>
+          <SwitchRoot
+            v-model:checked="globalSettingsStore.localApiEnabled"
+            class="bg-elevation-2 bg-accent-checked relative flex h-[24px] w-[42px] shrink-0 cursor-pointer rounded-full shadow-sm focus-within:outline focus-within:outline-black"
+            @update:checked="(val) => globalSettingsStore.setLocalApiEnabled(val)"
+          >
+            <SwitchThumb
+              class="bg-button-text my-auto block size-[18px] translate-x-0.5 rounded-full shadow-sm transition-transform duration-100 will-change-transform data-[state=checked]:translate-x-[19px]"
+            />
+          </SwitchRoot>
+        </div>
+
+        <div class="flex w-[48rem] flex-col">
+          <h3 class="text-lg">
+            {{ $t("pages.settings.localApiPortHeading") }}
+          </h3>
+          <span class="text-dim-2">
+            {{ $t("pages.settings.localApiPortSubtext") }}
+          </span>
+          <input
+            :value="globalSettingsStore.localApiPort"
+            class="bg-elevation-2 border-elevation-3 mt-2 w-32 rounded-md border px-2 py-1"
+            type="number"
+            min="1024"
+            max="65535"
+            @change="onLocalApiPortChanged"
+          >
+        </div>
+
+        <div class="flex w-[48rem] flex-col">
+          <h3 class="text-lg">
+            {{ $t("pages.settings.localApiTokenHeading") }}
+          </h3>
+          <span class="text-dim-2">
+            {{ $t("pages.settings.localApiTokenSubtext") }}
+          </span>
+          <div class="mt-2 flex flex-row items-center gap-2">
+            <code class="bg-elevation-2 text-no-overflow min-w-0 flex-1 rounded-md px-2 py-1 text-sm">
+              {{ localApiTokenVisible ? globalSettingsStore.localApiToken : "•".repeat(32) }}
+            </code>
+            <button
+              class="bg-elevation-2 bg-elevation-3-hover transition-button shrink-0 rounded-md px-3 py-1"
+              @click="localApiTokenVisible = !localApiTokenVisible"
+            >
+              {{ localApiTokenVisible ? $t("pages.settings.localApiHide") : $t("pages.settings.localApiShow") }}
+            </button>
+            <button
+              class="bg-elevation-2 bg-elevation-3-hover transition-button shrink-0 rounded-md px-3 py-1"
+              @click="copyLocalApiText('token', globalSettingsStore.localApiToken)"
+            >
+              {{ localApiCopied === "token" ? $t("pages.settings.localApiCopied") : $t("pages.settings.localApiCopy") }}
+            </button>
+            <button
+              class="bg-elevation-2 bg-elevation-3-hover transition-button shrink-0 rounded-md px-3 py-1"
+              @click="globalSettingsStore.regenerateLocalApiToken()"
+            >
+              {{ $t("pages.settings.localApiRegenerate") }}
+            </button>
+          </div>
+        </div>
+
+        <div class="flex w-[48rem] flex-col">
+          <h3 class="text-lg">
+            {{ $t("pages.settings.localApiMcpHeading") }}
+          </h3>
+          <span class="text-dim-2">
+            {{ $t("pages.settings.localApiMcpSubtext") }}
+          </span>
+          <div class="mt-2 flex flex-row items-start gap-2">
+            <code class="bg-elevation-2 min-w-0 flex-1 break-all rounded-md px-2 py-1 text-sm">
+              {{ localApiMcpCommand(localApiTokenVisible ? globalSettingsStore.localApiToken : "<token>") }}
+            </code>
+            <button
+              class="bg-elevation-2 bg-elevation-3-hover transition-button shrink-0 rounded-md px-3 py-1"
+              @click="copyLocalApiText('mcp', localApiMcpCommand(globalSettingsStore.localApiToken))"
+            >
+              {{ localApiCopied === "mcp" ? $t("pages.settings.localApiCopied") : $t("pages.settings.localApiCopy") }}
+            </button>
+          </div>
+          <span
+            v-if="globalSettingsStore.localApiStatus.discoveryFile"
+            class="text-dim-3 mt-1"
+          >
+            {{ $t("pages.settings.localApiDiscoveryHint", { file: globalSettingsStore.localApiStatus.discoveryFile }) }}
+          </span>
+        </div>
+      </div>
+    </section>
+
     <section id="miscellaneous-settings">
       <h2 class="mb-2 mt-8 text-2xl font-bold">
         {{ $t("pages.settings.miscellaneousHeading") }}
@@ -570,6 +685,7 @@ import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { useI18n } from "vue-i18n";
 import { isReminderLeadTime, normalizeStartPage } from "@/utils/reminders";
 import { DEFAULT_QUICK_CAPTURE_SHORTCUT, validateShortcut } from "@/utils/quickCapture";
+import { normalizeLocalApiPort } from "@/utils/localApi";
 
 const router = useRouter();
 
@@ -681,6 +797,33 @@ const onShortcutChanged = async () => {
 const resetShortcut = async () => {
   shortcutDraft.value = DEFAULT_QUICK_CAPTURE_SHORTCUT;
   await onShortcutChanged();
+};
+
+/* Local API (spec docs/specs/local-api.md) */
+
+const localApiTokenVisible = ref(false);
+const localApiCopied = ref<"" | "token" | "mcp">("");
+let localApiCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+const onLocalApiPortChanged = (event: Event) => {
+  const input = event.target as HTMLInputElement;
+  const port = normalizeLocalApiPort(input.value);
+  input.value = String(port);
+  if (port !== globalSettingsStore.localApiPort) void globalSettingsStore.setLocalApiPort(port);
+};
+
+const localApiMcpCommand = (token: string) =>
+  `claude mcp add --scope user --transport http kanri http://127.0.0.1:${globalSettingsStore.localApiPort}/mcp --header "Authorization: Bearer ${token}"`;
+
+const copyLocalApiText = async (which: "token" | "mcp", text: string) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    localApiCopied.value = which;
+    if (localApiCopiedTimer) clearTimeout(localApiCopiedTimer);
+    localApiCopiedTimer = setTimeout(() => (localApiCopied.value = ""), 1500);
+  } catch (err) {
+    console.warn("Could not copy to the clipboard:", err);
+  }
 };
 
 const quickCaptureInboxLabel = computed(() => {
