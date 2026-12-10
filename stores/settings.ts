@@ -24,6 +24,12 @@ import { DEFAULT_ARCHIVE_AFTER_DAYS, normalizeArchiveAfterDays } from "@/utils/c
 import type { ReminderLeadTime } from "@/types/kanban-types";
 import { DEFAULT_QUICK_CAPTURE_SHORTCUT, normalizeQuickCaptureShortcut } from "@/utils/quickCapture";
 import {
+  DEFAULT_LOCAL_API_PORT,
+  generateLocalApiToken,
+  isValidLocalApiToken,
+  normalizeLocalApiPort,
+} from "@/utils/localApi";
+import {
   DEFAULT_REMINDER_LEAD_TIME,
   DEFAULT_START_PAGE,
   normalizeReminderLeadTime,
@@ -32,6 +38,14 @@ import {
   type StartPage,
   type TodaySection,
 } from "@/utils/reminders";
+
+export interface LocalApiStatus {
+  running: boolean;
+  url: string;
+  mcpUrl: string;
+  discoveryFile: string;
+  error: string;
+}
 
 export const useSettingsStore = defineStore("settings", {
   state: () => {
@@ -80,6 +94,14 @@ export const useSettingsStore = defineStore("settings", {
     // true if the shortcut could not be registered (not persisted)
     const quickCaptureShortcutError = ref(false);
 
+    /* Local API (spec docs/specs/local-api.md) */
+    const localApiEnabled = ref(true);
+    const localApiPort = ref(DEFAULT_LOCAL_API_PORT);
+    // bearer token, generated on first load
+    const localApiToken = ref("");
+    // state of the server (not persisted), set by useLocalApiHost
+    const localApiStatus = ref<LocalApiStatus>({ running: false, url: "", mcpUrl: "", discoveryFile: "", error: "" });
+
     // true once loadSettings() has finished (not persisted), e.g. for the start page redirect
     const loaded = ref(false);
 
@@ -113,6 +135,11 @@ export const useSettingsStore = defineStore("settings", {
   quickCaptureBoardId,
   quickCaptureColumnId,
   quickCaptureShortcutError,
+
+  localApiEnabled,
+  localApiPort,
+  localApiToken,
+  localApiStatus,
 
   loaded,
 
@@ -153,6 +180,15 @@ export const useSettingsStore = defineStore("settings", {
       const quickCaptureBoardIdRaw: unknown = await store.get("quickCaptureBoardId");
       const quickCaptureColumnIdRaw: unknown = await store.get("quickCaptureColumnId");
 
+      const localApiEnabledRaw: unknown = await store.get("localApiEnabled");
+      const localApiPortSaved = normalizeLocalApiPort(await store.get("localApiPort"));
+      const localApiTokenRaw: unknown = await store.get("localApiToken");
+      let localApiTokenSaved = isValidLocalApiToken(localApiTokenRaw) ? localApiTokenRaw : "";
+      if (!localApiTokenSaved) {
+        localApiTokenSaved = generateLocalApiToken();
+        await store.set("localApiToken", localApiTokenSaved);
+      }
+
       const boardSortingOptionSaved: string = (await store.get("boardSortingOption")) ?? "createdAt";
       const reverseSortingSavedRaw: unknown = await store.get("reverseSorting");
       const reverseSortingSaved: boolean = typeof reverseSortingSavedRaw === "boolean"
@@ -187,6 +223,9 @@ export const useSettingsStore = defineStore("settings", {
           ? boardSortingOptionSaved
           : "createdAt";
       this.reverseSorting = reverseSortingSaved;
+      this.localApiEnabled = typeof localApiEnabledRaw === "boolean" ? localApiEnabledRaw : true;
+      this.localApiPort = localApiPortSaved;
+      this.localApiToken = localApiTokenSaved;
       this.loaded = true;
     },
 
@@ -339,6 +378,27 @@ export const useSettingsStore = defineStore("settings", {
       const store = useTauriStore().store;
       await store.set("quickCaptureBoardId", boardId);
       await store.set("quickCaptureColumnId", columnId);
+    },
+
+    async setLocalApiEnabled(value: boolean) {
+      this.localApiEnabled = value;
+      await useTauriStore().store.set("localApiEnabled", value);
+    },
+
+    async setLocalApiPort(value: number) {
+      const port = normalizeLocalApiPort(value);
+      this.localApiPort = port;
+      await useTauriStore().store.set("localApiPort", port);
+    },
+
+    async regenerateLocalApiToken() {
+      const token = generateLocalApiToken();
+      this.localApiToken = token;
+      await useTauriStore().store.set("localApiToken", token);
+    },
+
+    setLocalApiStatus(status: LocalApiStatus) {
+      this.localApiStatus = status;
     },
 
     async setBoardSortingOption(option: "alphabetical" | "lastEdited" | "createdAt") {

@@ -57,6 +57,8 @@ const { colors: savedColors, autoThemeEnabled } = toRefs(theme)
 
 // tray and quick capture (spec docs/specs/tray-quick-capture.md)
 const quickCaptureHost = useQuickCaptureHost();
+// local HTTP/MCP API for external tools (spec docs/specs/local-api.md)
+const localApiHost = useLocalApiHost();
 let cleanupWindowLifecycle = null;
 let unmounted = false;
 
@@ -101,6 +103,9 @@ onMounted(async () => {
 
   // quick capture: event listeners for the capture window and the tray menu, global shortcut
   if (!unmounted) quickCaptureHost.start();
+
+  // local API: answers requests forwarded by the Rust server, starts the server if enabled
+  if (!unmounted) localApiHost.start();
 });
 
 onBeforeUnmount(() => {
@@ -110,6 +115,7 @@ onBeforeUnmount(() => {
   cleanupWindowLifecycle?.();
   cleanupWindowLifecycle = null;
   quickCaptureHost.stop();
+  localApiHost.stop();
 });
 
 watch(systemTheme, async (newValue) => {
