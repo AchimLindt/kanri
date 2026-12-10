@@ -9,6 +9,8 @@
     windows_subsystem = "windows"
 )]
 
+mod local_api;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -30,6 +32,7 @@ static EXITING: AtomicBool = AtomicBool::new(false);
 
 fn exit_app(app: &AppHandle) {
     if !EXITING.swap(true, Ordering::SeqCst) {
+        local_api::shutdown(app);
         app.exit(0);
     }
 }
@@ -140,7 +143,13 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_ARG]),
         ))
-        .invoke_handler(tauri::generate_handler![launched_by_autostart])
+        .manage(local_api::LocalApiState::default())
+        .invoke_handler(tauri::generate_handler![
+            launched_by_autostart,
+            local_api::local_api_start,
+            local_api::local_api_stop,
+            local_api::local_api_respond
+        ])
         .on_window_event(|window, event| {
             // closing the main window ends the app, even if the hidden capture window still exists
             // (with "close to tray" the frontend hides the main window instead of closing it)
